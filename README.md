@@ -52,15 +52,31 @@ PVE AIOps 是一个基于大语言模型 (LLM) 和 LangGraph 的 Proxmox VE (PVE
 | :--- | :--- | :--- |
 | `DB_URL` | 数据库连接字符串 | `sqlite+aiosqlite:///./pve_aiops.db` |
 | `PSK_SECRET` | 节点通信的预共享安全密钥 (建议务必修改) | `YOUR_SECURE_PSK_HERE` |
-| `LLM_BASE_URL` | 大语言模型 (LLM) 接口地址 | `https://api.openai.com/v1` |
-| `LLM_API_KEY` | 大语言模型 API 密钥 | `YOUR_API_KEY_HERE` |
-| `LLM_MODEL` | 使用的大语言模型名称 | `deepseek-v3.2` |
+| `LLM_BASE_URL` | 大语言模型 (LLM) 接口地址，必须带 `/v1` | `https://c2api.teatee.kdns.fr/v1` |
+| `LLM_API_KEY` | 大语言模型 API 密钥，只放 `.env` | `YOUR_API_KEY_HERE` |
+| `LLM_MODEL` | 使用的大语言模型名称，远端不存在的名字会 502 | `auto` |
+| `LLM_TIMEOUT` | 单次 LLM 请求超时（秒） | `120` |
+| `LLM_ADAPTER_MODE` | 工具协议模式：`json_tools` / `native` / `plain` | `json_tools` |
 | `INSPECT_INTERVAL_SEC`| 定期巡检和系统日志分析的时间间隔（秒） | `3600` |
 | `SMTP_SERVER` / `PORT` | 告警邮件 SMTP 服务器地址和端口 | `smtp.example.com` / `465` |
 | `SMTP_USERNAME` / `PWD`| 告警邮件 SMTP 登录账号和密码 | `your_email@example.com` / `your_email_password` |
 | `EMAIL_FROM` | 告警邮件的发件人地址 | `your_email@example.com` |
 | `ALERT_EMAIL_TO` | 告警邮件接收人的地址 | `admin@example.com` |
 | `LOG_LEVEL` | 日志级别 (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`；设为 `DEBUG` 时可详细追踪大模型调用细节及 Agent 执行步骤) | `INFO` |
+
+### LLM 工具协议模式
+
+`LLM_ADAPTER_MODE` 决定 Controller 如何向 LLM 表达诊断工具调用，三种模式共用同一套工具白名单、HMAC 下发与 Go Agent 沙箱：
+
+| 模式 | 说明 | 适用端点 |
+| :--- | :--- | :--- |
+| `json_tools`（默认） | 不发送 `tools` / `tool_choice`，改由适配层把工具定义写进提示词，要求模型输出一行 JSON；适配层再把它翻译成标准 `tool_calls`，LangGraph 无感知 | 不支持原生 function calling 的兼容层 |
+| `native` | 沿用 OpenAI 原生 `tools` / `tool_choice` 请求，响应原样透传 | DeepSeek 官方、OpenAI 等 |
+| `plain` | 不发送工具、不使用 JSON 协议，只做纯文本静态分析 | 应急回滚 / 链路基线验证 |
+
+切换模式只需改 `.env`，无需改代码。配置与实测细节见 [c2api 接入方案](docs/llm-adapter-plan.md) 与 [实施计划](docs/llm-adapter-impl-plan.md)。
+
+> ⚠️ **数据外发提示**：日志正文会完整发送给第三方 LLM 服务，其中可能包含内网 IP、主机名、用户名。`core/log_sanitizer.py` 只过滤提示词注入串并截断长度，**不做隐私脱敏**；如有合规要求，请在接入前自行增加脱敏或改用内网端点。
 
 ### 节点端 (Agent) 配置 (`agent.yaml`)
 

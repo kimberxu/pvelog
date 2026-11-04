@@ -2,6 +2,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
 from db.database import AsyncSessionLocal
 from db.models import Node, LogBatch, LogEntry, AnalysisRecord, AuditLog
 from sqlalchemy import select, delete, text
@@ -18,6 +19,28 @@ def format_log_entries(entries):
     for e in entries:
         lines.append(f"[{e.timestamp}] <{e.priority}> {e.unit}: {e.message}")
     return "\n".join(lines)
+
+def build_fallback_report(reason: str) -> str:
+    """LLM 未产出有效报告时的静态兜底，避免空报告落库。"""
+    return (
+        "SEVERITY: WARNING\n\n"
+        f"本次巡检未能产出有效分析报告（原因：{reason}），已降级为静态告警。\n"
+        "请检查 Controller 日志与 LLM 响应内容；如需纯文本基线，可将 LLM_ADAPTER_MODE 设为 plain。"
+    )
+
+def normalize_report(
+    report: Optional[str], severity: Optional[str], node_id: str = ""
+) -> Tuple[str, str]:
+    """保证落库报告非空且带 SEVERITY 行，异常时降级为 WARNING。"""
+    text = (report or "").strip()
+    level = severity or "WARNING"
+    if not text:
+        logger.warning(f"[Scheduler] Node {node_id} returned an empty report, using degraded report.")
+        return build_fallback_report("LLM 返回空报告"), "WARNING"
+    if not any(line.startswith("SEVERITY:") for line in text.splitlines()):
+        logger.warning(f"[Scheduler] Node {node_id} report lacks SEVERITY line, downgrading severity.")
+        return "SEVERITY: WARNING\n（原响应缺少 SEVERITY 首行，已降级标记）\n\n" + text, "WARNING"
+    return text, level
 
 async def _inspect_node(node_id: str, agent_url: str):
     """分析单个节点的未处理日志。每个节点独立 session，供 asyncio.gather 并行调用。"""
@@ -52,7 +75,7 @@ async def _inspect_node(node_id: str, agent_url: str):
             final_state = {
                 "iterations": 0,
                 "tokens_used": 0,
-                "final_report": "No anomalies detected. All logs are routine background tasks or expected statuses.",
+                "final_report": "SEVERITY: INFO\nNo anomalies detected. All logs are routine background tasks or expected statuses.",
                 "severity": "INFO"
             }
         else:
@@ -65,10 +88,20 @@ async def _inspect_node(node_id: str, agent_url: str):
                 "final_report": "",
                 "severity": ""
             }
-            final_state = await analyzer.ainvoke(state)
+            try:
+                final_state = await analyzer.ainvoke(state)
+            except Exception as e:
+                # 单节点 LLM 失败只跳过该节点；日志批次保持未分析，下一轮重试。
+                logger.error(
+                    f"[Scheduler] LLM analysis failed for Node {node_id}, "
+                    f"keeping its log batches unanalyzed for retry: {e}",
+                    exc_info=True,
+                )
+                return
 
-        report = final_state.get("final_report", "No report generated.")
-        severity = final_state.get("severity", "WARNING")
+        report, severity = normalize_report(
+            final_state.get("final_report"), final_state.get("severity"), node_id
+        )
 
         analysis_id = str(uuid.uuid4())
         record = AnalysisRecord(
@@ -111,19 +144,26 @@ async def periodic_inspection():
                 result = await session.execute(select(Node))
                 nodes = result.scalars().all()
 
-            # 并行分析各节点（每节点独立 session，互不阻塞）；失败只记日志不影响其他节点
-            tasks = [
-                _inspect_node(node.id, node.agent_url)
-                for node in nodes
-                if node.agent_url
-            ]
+            # 并行分析各节点（每节点独立 session）；单节点失败只记日志，不影响其他节点
+            active_nodes = [node for node in nodes if node.agent_url]
             if not nodes:
                 logger.warning("[Scheduler] No nodes registered, skipping inspection")
             for node in nodes:
                 if not node.agent_url:
                     logger.warning(f"[Scheduler] Node {node.id} has no agent_url, skipping analysis.")
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=False)
+            if active_nodes:
+                outcomes = await asyncio.gather(
+                    *(_inspect_node(node.id, node.agent_url) for node in active_nodes),
+                    return_exceptions=True,
+                )
+                for node, outcome in zip(active_nodes, outcomes):
+                    if isinstance(outcome, BaseException):
+                        # 日志批次保持未分析，下一轮巡检会重试。
+                        logger.error(
+                            f"[Scheduler] Node {node.id} inspection failed, "
+                            f"batches kept unanalyzed for retry: {outcome}",
+                            exc_info=outcome,
+                        )
         except Exception as e:
             logger.error(f"[Scheduler] Error during inspection: {e}", exc_info=True)
 
