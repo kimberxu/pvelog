@@ -1,7 +1,7 @@
 # c2api 接入可行性与改造方案
 
 > 调研日期：2026-11-04
-> 目标端点：`https://c2api.teatee.kdns.fr/v1`（chat2api / OpenAI 兼容层）
+> 目标端点：`https://c2api.example.com/v1`（chat2api / OpenAI 兼容层）
 > 目标项目：PVE AIOps Controller（`controller/`）
 > 状态：**方案已实测验证，代码尚未修改**
 
@@ -58,7 +58,7 @@ LLM_TIMEOUT=120.0
 
 ## 2. 目标端点的能力边界（实测）
 
-对 `https://c2api.teatee.kdns.fr` 做了 7 组探测，全部使用临时 key：
+对 `https://c2api.example.com` 做了 7 组探测，全部使用临时 key：
 
 | 测试 | 结果 |
 |---|---|
@@ -104,7 +104,7 @@ LLM_TIMEOUT=120.0
 ## 4. 必改配置（三个方案通用）
 
 ```ini
-LLM_BASE_URL=https://c2api.teatee.kdns.fr/v1   # 必须带 /v1：llm_client 会拼 /chat/completions
+LLM_BASE_URL=https://c2api.example.com/v1   # 必须带 /v1：llm_client 会拼 /chat/completions
 LLM_API_KEY=<临时 key，仅放 .env>
 LLM_MODEL=auto                                  # deepseek-v3.2 会 502
 LLM_TIMEOUT=120                                 # 实测 5–21s，够用
@@ -233,10 +233,10 @@ LLM_TIMEOUT=120                                 # 实测 5–21s，够用
 ```bash
 # 连通性与模型列表
 curl -sS -H "Authorization: Bearer $LLM_API_KEY" \
-  https://c2api.teatee.kdns.fr/v1/models
+  https://c2api.example.com/v1/models
 
 # 纯文本基线（方案 A 的形态）
-curl -sS -X POST https://c2api.teatee.kdns.fr/v1/chat/completions \
+curl -sS -X POST https://c2api.example.com/v1/chat/completions \
   -H "Authorization: Bearer $LLM_API_KEY" -H "Content-Type: application/json" \
   -d '{"model":"auto","messages":[{"role":"user","content":"Reply with exactly: PONG"}]}'
 
