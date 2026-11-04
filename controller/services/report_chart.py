@@ -22,20 +22,23 @@ _FONT_INIT = False
 
 
 def _init_font():
-    """注册 Noto Sans CJK 字体，使图表支持中文。"""
+    """注册中文字体，使图表支持中文。镜像内安装 wqy-microhei（比 noto-cjk 小约 125MB）。"""
     global _FONT_INIT
     if _FONT_INIT:
         return
 
-    font_paths = [
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    # 依次探测：容器内 wqy-microhei → 本机/旧镜像 Noto CJK，命中第一个即用
+    font_candidates = [
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "WenQuanYi Micro Hei"),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "Noto Sans CJK SC"),
     ]
-    for fp in font_paths:
+    family = None
+    for fp, name in font_candidates:
         if os.path.exists(fp):
             font_manager.fontManager.addfont(fp)
+            family = family or name
 
-    matplotlib.rcParams["font.family"] = "Noto Sans CJK SC"
+    matplotlib.rcParams["font.family"] = family or "sans-serif"
     matplotlib.rcParams["axes.unicode_minus"] = False
     _FONT_INIT = True
 
