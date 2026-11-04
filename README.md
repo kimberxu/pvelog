@@ -52,9 +52,9 @@ PVE AIOps 是一个基于大语言模型 (LLM) 和 LangGraph 的 Proxmox VE (PVE
 | :--- | :--- | :--- |
 | `DB_URL` | 数据库连接字符串 | `sqlite+aiosqlite:///./pve_aiops.db` |
 | `PSK_SECRET` | 节点通信的预共享安全密钥 (建议务必修改) | `YOUR_SECURE_PSK_HERE` |
-| `LLM_BASE_URL` | 大语言模型 (LLM) 接口地址，必须带 `/v1` | `https://c2api.teatee.kdns.fr/v1` |
+| `LLM_BASE_URL` | 大语言模型 (LLM) 接口地址，必须带 `/v1` | `https://api.openai.com/v1` |
 | `LLM_API_KEY` | 大语言模型 API 密钥，只放 `.env` | `YOUR_API_KEY_HERE` |
-| `LLM_MODEL` | 使用的大语言模型名称，远端不存在的名字会 502 | `auto` |
+| `LLM_MODEL` | 使用的大语言模型名称 | `deepseek-v3.2` |
 | `LLM_TIMEOUT` | 单次 LLM 请求超时（秒） | `120` |
 | `LLM_ADAPTER_MODE` | 工具协议模式：`json_tools` / `native` / `plain` | `json_tools` |
 | `INSPECT_INTERVAL_SEC`| 定期巡检和系统日志分析的时间间隔（秒） | `3600` |

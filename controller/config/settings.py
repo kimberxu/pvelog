@@ -4,9 +4,9 @@ from typing import List
 class Settings(BaseSettings):
     db_url: str = "sqlite+aiosqlite:///./pve_aiops.db"
     psk_secret: str = "YOUR_SECURE_PSK_HERE"
-    llm_base_url: str = "https://c2api.teatee.kdns.fr/v1"
+    llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = "YOUR_API_KEY_HERE"  # 实际值只应存在于 .env
-    llm_model: str = "auto"  # 远端 /v1/models 之外的模型名会返回 502
+    llm_model: str = "deepseek-v3.2"
     llm_timeout: float = 120.0
     # native: 原生 tool_calls；json_tools: JSON 伪工具协议；plain: 纯文本静态分析
     llm_adapter_mode: str = "json_tools"
