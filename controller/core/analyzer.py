@@ -1,6 +1,9 @@
 import json
 import logging
 from langgraph.graph import StateGraph, END
+# langgraph 首次 ainvoke 会用 uuid-utils 的 Rust 扩展生成 run_id，
+# 在不支持 x86-64-v2 的老 CPU 上会 SIGILL。导入即打补丁，详见模块注释。
+import core.compat_uuid  # noqa: F401
 from typing import TypedDict, List, Dict, Any, Optional
 from services.llm_client import llm_client
 from config.prompts import SYSTEM_PROMPT, TOOL_CALL_SYSTEM_PROMPT
