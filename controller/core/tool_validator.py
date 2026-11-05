@@ -13,12 +13,19 @@ class DiagnosePingParams(BaseModel):
 
 class DiagnoseSmartParams(BaseModel):
     device: str
-    
+
     @field_validator('device')
     def validate_device(cls, v):
-        if not re.match(r"^(sd[a-z]|nvme[0-9]n[0-9]|vd[a-z])$", v):
+        # 日志里的设备名通常是 /dev/sdc，LLM 会原样传进来；而 agent 端
+        # (actions.go) 自己拼 "/dev/%s"，所以这里必须归一化成 basename 后返回，
+        # model_dump() 才会把 `sdc` 发给 agent。只剥一次前缀，剩余部分仍走严格
+        # 白名单，避免路径穿越或命令注入。
+        device = v.strip()
+        if device.startswith("/dev/"):
+            device = device[len("/dev/"):]
+        if not re.match(r"^(sd[a-z]|nvme[0-9]n[0-9]|vd[a-z])$", device):
             raise ValueError("Invalid device name.")
-        return v
+        return device
 
 class GetDetailedJournalParams(BaseModel):
     service: str

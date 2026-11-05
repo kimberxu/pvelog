@@ -50,7 +50,7 @@ async def analyze_logs(state: AnalyzerState) -> AnalyzerState:
             "type": "function",
             "function": {
                 "name": "diagnose_smart",
-                "description": "检查特定磁盘设备的 SMART 状态。【警告】请勿对常规定时监控脚本日志使用，仅在日志中发现明确的磁盘 I/O 错误或 CRITICAL 报错时调用。",
+                "description": "检查特定磁盘设备的 SMART 状态。device 只传设备名（如 sdc、nvme0n1），不要带 /dev/ 前缀。【警告】请勿对常规定时监控脚本日志使用，仅在日志中发现明确的磁盘 I/O 错误或 CRITICAL 报错时调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
