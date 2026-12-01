@@ -150,6 +150,29 @@ def test_json_tools_request_omits_tools_and_synthesizes_tool_calls():
     assert result["usage"] == {"total_tokens": 42}
 
 
+def test_system_only_request_gets_user_turn():
+    # 部分网关拒绝只有 system 消息的请求（newapi @cf/qwen 会 500 get_channel_failed），
+    # 适配层必须补齐 user 轮次，三种模式都覆盖。
+    for mode in ("json_tools", "native", "plain"):
+        rewritten = rewrite_messages([dict(SYSTEM_MESSAGE)], mode, TOOLS, 0)
+        assert [m["role"] for m in rewritten] == ["system", "user"]
+        assert rewritten[1]["content"].strip()
+        assert LOGS_SAMPLE in rewritten[0]["content"]
+
+
+def test_existing_user_message_is_not_duplicated():
+    messages = [dict(SYSTEM_MESSAGE), {"role": "user", "content": "已有指令"}]
+    for mode in ("json_tools", "native", "plain"):
+        rewritten = rewrite_messages([dict(m) for m in messages], mode, TOOLS, 0)
+        assert [m["role"] for m in rewritten] == ["system", "user"]
+        assert rewritten[1]["content"] == "已有指令"
+
+
+def test_chat_payload_always_contains_user_turn():
+    _, payload = run_chat([dict(SYSTEM_MESSAGE)], "json_tools", upstream("SEVERITY: INFO\n一切正常"))
+    assert [m["role"] for m in payload["messages"]] == ["system", "user"]
+
+
 def test_native_mode_sends_tools_and_passes_response_through():
     native_upstream = {
         "choices": [{"message": {

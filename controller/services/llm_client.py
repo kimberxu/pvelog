@@ -138,6 +138,21 @@ def _strip_protocol_block(content: str) -> str:
     return _PROTOCOL_BLOCK_RE.sub("", content).rstrip()
 
 
+def _ensure_user_turn(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """保证请求里至少有一条 user 消息。
+
+    部分 OpenAI 兼容网关（实测 newapi 上的 @cf/qwen 渠道）会拒绝只有 system
+    消息的请求，并对外返回 500 get_channel_failed。补一条 user 指令即可，
+    不改变日志内容和工具协议。
+    """
+    if not any(message.get("role") == "user" for message in messages):
+        messages.append({
+            "role": "user",
+            "content": "请按上述协议分析日志并给出最终报告。",
+        })
+    return messages
+
+
 def rewrite_messages(
     messages: List[Dict[str, Any]],
     mode: str,
@@ -161,7 +176,7 @@ def rewrite_messages(
         rest = rewritten
 
     if mode == "native":
-        return [head] + rest
+        return _ensure_user_turn([head] + rest)
 
     # json_tools / plain：丢弃带 tool_calls 的 assistant 消息，把工具结果折叠成单条 user。
     tool_meta: Dict[str, Tuple[str, Dict[str, Any]]] = {}
@@ -209,7 +224,7 @@ def rewrite_messages(
             "role": "user",
             "content": "\n".join(tool_lines) + "\n请结合以上结果给出最终报告。",
         })
-    return folded
+    return _ensure_user_turn(folded)
 
 
 def clean_report(content: str) -> str:
