@@ -15,7 +15,8 @@ class Settings(BaseSettings):
     # 单次分析发给 LLM 的日志摘要最大字符数（硬上限，超出截断）
     max_prompt_log_chars: int = 12000
     # 每日 token 预算（按 UTC 自然日累计 analysis_records.llm_tokens_used；0 表示不限制）
-    daily_token_budget: int = 100000
+    # 280000 ≈ 14k 神经元（按实测 135493 tokens ≈ 6.72k 神经元换算，约两个 CF 免费号 20k 的 70%）
+    daily_token_budget: int = 280000
     # 已知常规模板单轮出现次数达到该阈值时升级给 LLM（0 表示关闭频率升级）
     frequency_alert_threshold: int = 200
     inspect_interval_sec: int = 3600
