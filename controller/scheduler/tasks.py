@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 from db.database import AsyncSessionLocal
 from db.models import Node, LogBatch, LogEntry, AnalysisRecord, AuditLog
-from sqlalchemy import select, delete, text
+from sqlalchemy import select, delete, text, func
 from config.settings import settings
 from core.analyzer import analyzer
 from core.alert_manager import alert_manager
-from core.log_filter import log_filter
+from core.log_digest import build_log_digest, DigestResult
 from services.report_chart import SEVERITY_COLORS, SEVERITY_ORDER
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,38 @@ def normalize_report(
         return "SEVERITY: WARNING\n（原响应缺少 SEVERITY 首行，已降级标记）\n\n" + text, "WARNING"
     return text, level
 
+def build_budget_report(digest: DigestResult, used_tokens: int, budget: int) -> str:
+    """每日 token 预算耗尽时的本地降级报告（不调用 LLM）。"""
+    level = "ERROR" if (digest.min_priority is not None and digest.min_priority <= 2) else "WARNING"
+    return (
+        f"SEVERITY: {level}\n\n"
+        f"今日 LLM token 预算已用尽（已用 {used_tokens} / 预算 {budget}），本轮未调用 LLM，"
+        "已降级为本地日志摘要。\n"
+        "如需恢复智能分析，请等待次日额度重置或调高 DAILY_TOKEN_BUDGET。\n\n"
+        f"{digest.text}"
+    )
+
+
+def _today_start_utc() -> datetime:
+    return datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    )
+
+
+def _estimate_llm_tokens(digest_text: str) -> int:
+    """保守估算单次调用 token：字符数按 1:1 计，并加上输出上限与提示词开销。"""
+    return len(digest_text) + 500 + max(0, settings.llm_max_tokens)
+
+
+async def _get_today_llm_tokens(session) -> int:
+    result = await session.execute(
+        select(func.coalesce(func.sum(AnalysisRecord.llm_tokens_used), 0)).where(
+            AnalysisRecord.created_at >= _today_start_utc()
+        )
+    )
+    return int(result.scalar() or 0)
+
+
 async def _inspect_node(node_id: str, agent_url: str):
     """分析单个节点的未处理日志。每个节点独立 session，供 asyncio.gather 并行调用。"""
     async with AsyncSessionLocal() as session:
@@ -67,11 +99,25 @@ async def _inspect_node(node_id: str, agent_url: str):
             await session.commit()
             return
 
-        logs_text = format_log_entries(entries)
-        logger.info(f"[Scheduler] Analyzing {len(entries)} logs for Node: {node_id}")
+        digest = build_log_digest(
+            entries,
+            max_chars=settings.max_prompt_log_chars,
+            frequency_threshold=settings.frequency_alert_threshold,
+        )
+        logger.info(
+            f"[Scheduler] Node {node_id}: {digest.total_entries} logs -> {digest.total_groups} templates "
+            f"(alert={digest.alert_entries}/{digest.alert_groups}, "
+            f"unknown={digest.unknown_entries}/{digest.unknown_groups}, "
+            f"routine={digest.routine_entries}/{digest.routine_groups}, "
+            f"freq_groups={digest.frequency_groups}, "
+            f"digest_chars={len(digest.text)}, truncated={digest.truncated})"
+        )
 
-        if log_filter.is_all_routine(entries):
-            logger.info(f"[Scheduler] All {len(entries)} logs for Node {node_id} are routine. Skipping LLM analysis.")
+        if not digest.needs_llm:
+            logger.info(
+                f"[Scheduler] All {len(entries)} logs for Node {node_id} are routine. "
+                "Skipping LLM analysis."
+            )
             final_state = {
                 "iterations": 0,
                 "tokens_used": 0,
@@ -79,25 +125,48 @@ async def _inspect_node(node_id: str, agent_url: str):
                 "severity": "INFO"
             }
         else:
-            state = {
-                "logs": logs_text,
-                "node_id": node_id,
-                "agent_url": agent_url,
-                "iterations": 0,
-                "messages": [],
-                "final_report": "",
-                "severity": ""
-            }
-            try:
-                final_state = await analyzer.ainvoke(state)
-            except Exception as e:
-                # 单节点 LLM 失败只跳过该节点；日志批次保持未分析，下一轮重试。
-                logger.error(
-                    f"[Scheduler] LLM analysis failed for Node {node_id}, "
-                    f"keeping its log batches unanalyzed for retry: {e}",
-                    exc_info=True,
-                )
-                return
+            final_state = None
+            if settings.daily_token_budget and settings.daily_token_budget > 0:
+                used_tokens = await _get_today_llm_tokens(session)
+                remaining = settings.daily_token_budget - used_tokens
+                estimate = _estimate_llm_tokens(digest.text)
+                if remaining < estimate:
+                    logger.warning(
+                        f"[Scheduler] Daily token budget guard blocked LLM for Node {node_id}: "
+                        f"used={used_tokens}, budget={settings.daily_token_budget}, estimated={estimate}"
+                    )
+                    final_state = {
+                        "iterations": 0,
+                        "tokens_used": 0,
+                        "final_report": build_budget_report(
+                            digest, used_tokens, settings.daily_token_budget
+                        ),
+                        "severity": (
+                            "ERROR"
+                            if digest.min_priority is not None and digest.min_priority <= 2
+                            else "WARNING"
+                        ),
+                    }
+            if final_state is None:
+                state = {
+                    "logs": digest.text,
+                    "node_id": node_id,
+                    "agent_url": agent_url,
+                    "iterations": 0,
+                    "messages": [],
+                    "final_report": "",
+                    "severity": ""
+                }
+                try:
+                    final_state = await analyzer.ainvoke(state)
+                except Exception as e:
+                    # 单节点 LLM 失败只跳过该节点；日志批次保持未分析，下一轮重试。
+                    logger.error(
+                        f"[Scheduler] LLM analysis failed for Node {node_id}, "
+                        f"keeping its log batches unanalyzed for retry: {e}",
+                        exc_info=True,
+                    )
+                    return
 
         report, severity = normalize_report(
             final_state.get("final_report"), final_state.get("severity"), node_id

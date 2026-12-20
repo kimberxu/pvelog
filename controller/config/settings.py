@@ -10,6 +10,14 @@ class Settings(BaseSettings):
     llm_timeout: float = 120.0
     # native: 原生 tool_calls；json_tools: JSON 伪工具协议；plain: 纯文本静态分析
     llm_adapter_mode: str = "json_tools"
+    # 单次 LLM 回复最大输出 token（0 表示不传 max_tokens，由上游默认）
+    llm_max_tokens: int = 1500
+    # 单次分析发给 LLM 的日志摘要最大字符数（硬上限，超出截断）
+    max_prompt_log_chars: int = 12000
+    # 每日 token 预算（按 UTC 自然日累计 analysis_records.llm_tokens_used；0 表示不限制）
+    daily_token_budget: int = 100000
+    # 已知常规模板单轮出现次数达到该阈值时升级给 LLM（0 表示关闭频率升级）
+    frequency_alert_threshold: int = 200
     inspect_interval_sec: int = 3600
     log_level: str = "INFO"
 

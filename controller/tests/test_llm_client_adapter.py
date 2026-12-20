@@ -173,6 +173,13 @@ def test_chat_payload_always_contains_user_turn():
     assert [m["role"] for m in payload["messages"]] == ["system", "user"]
 
 
+def test_chat_payload_carries_max_tokens_cap():
+    from config.settings import settings
+    _, payload = run_chat([dict(SYSTEM_MESSAGE)], "json_tools", upstream("SEVERITY: INFO\n一切正常"))
+    assert settings.llm_max_tokens > 0
+    assert payload["max_tokens"] == settings.llm_max_tokens
+
+
 def test_native_mode_sends_tools_and_passes_response_through():
     native_upstream = {
         "choices": [{"message": {
@@ -438,11 +445,20 @@ class _FakeResult:
         return _FakeScalars(self._items)
 
 
+class _FakeScalarResult:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar(self):
+        return self._value
+
+
 class _FakeSession:
     def __init__(self, results):
         self._results = iter(results)
         self.added = []
         self.committed = False
+        self.ainvoke_calls = 0
 
     async def execute(self, stmt):
         return next(self._results)
@@ -465,7 +481,23 @@ class _FakeSessionContext:
         return False
 
 
-def _run_inspect_node(monkeypatch, final_state=None, raise_error=False):
+class _FakeEntry:
+    def __init__(self, message="blk_update_request: I/O error, dev sda", priority=3,
+                 unit="kernel", timestamp="2026-11-04T10:12:03"):
+        self.timestamp = timestamp
+        self.priority = priority
+        self.unit = unit
+        self.message = message
+
+
+def _run_inspect_node(
+    monkeypatch,
+    final_state=None,
+    raise_error=False,
+    entries=None,
+    today_tokens=0,
+    query_today_tokens=True,
+):
     """用假 session 驱动 _inspect_node，返回 (session, batch)。"""
     pytest.importorskip("langgraph")
     pytest.importorskip("sqlalchemy")
@@ -476,21 +508,21 @@ def _run_inspect_node(monkeypatch, final_state=None, raise_error=False):
         analyzed = False
         analysis_id = None
 
-    class FakeEntry:
-        timestamp = "2026-11-04T10:12:03"
-        priority = "err"
-        unit = "kernel"
-        message = "blk_update_request: I/O error, dev sda"
-
     batch = FakeBatch()
-    session = _FakeSession([
+    if entries is None:
+        entries = [_FakeEntry()]
+    results = [
         _FakeResult([batch]),      # LogBatch 查询
-        _FakeResult([FakeEntry()]) # LogEntry 查询
-    ])
+        _FakeResult(entries),      # LogEntry 查询
+    ]
+    if query_today_tokens:
+        results.append(_FakeScalarResult(today_tokens))
+    session = _FakeSession(results)
     monkeypatch.setattr(tasks_module, "AsyncSessionLocal", lambda: _FakeSessionContext(session))
-    monkeypatch.setattr(tasks_module.log_filter, "is_all_routine", lambda entries: False)
 
     async def fake_ainvoke(state):
+        session.ainvoke_calls += 1
+        session.last_state = state
         if raise_error:
             raise RuntimeError("LLM unavailable")
         return final_state
@@ -519,6 +551,40 @@ def test_inspect_node_empty_report_is_degraded_and_persisted(monkeypatch):
     assert record.report.startswith("SEVERITY: WARNING")
     assert record.severity == "WARNING"
     assert session.committed is True
+    assert batch.analyzed is True
+
+
+def test_inspect_node_budget_guard_blocks_llm(monkeypatch):
+    from config.settings import settings
+    session, batch = _run_inspect_node(
+        monkeypatch,
+        today_tokens=settings.daily_token_budget,
+    )
+    assert session.ainvoke_calls == 0
+    assert len(session.added) == 1
+    record = session.added[0]
+    assert record.llm_tokens_used == 0
+    assert record.report.startswith("SEVERITY: WARNING")
+    assert "预算已用尽" in record.report
+    assert session.committed is True and batch.analyzed is True
+
+
+def test_inspect_node_routine_logs_skip_llm(monkeypatch):
+    entries = [
+        _FakeEntry(message="run-parts /etc/cron.hourly", priority=6, unit="CRON"),
+        _FakeEntry(message="sshd[123]: Accepted publickey for root from 10.0.0.1", priority=6, unit="sshd"),
+        _FakeEntry(message="Started nginx.service", priority=6, unit="systemd"),
+    ]
+    session, batch = _run_inspect_node(
+        monkeypatch,
+        entries=entries,
+        query_today_tokens=False,
+    )
+    assert session.ainvoke_calls == 0
+    assert len(session.added) == 1
+    record = session.added[0]
+    assert record.report.startswith("SEVERITY: INFO")
+    assert record.llm_tokens_used == 0
     assert batch.analyzed is True
 
 

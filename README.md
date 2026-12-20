@@ -57,6 +57,10 @@ PVE AIOps 是一个基于大语言模型 (LLM) 和 LangGraph 的 Proxmox VE (PVE
 | `LLM_MODEL` | 使用的大语言模型名称 | `deepseek-v3.2` |
 | `LLM_TIMEOUT` | 单次 LLM 请求超时（秒） | `120` |
 | `LLM_ADAPTER_MODE` | 工具协议模式：`json_tools` / `native` / `plain` | `json_tools` |
+| `LLM_MAX_TOKENS` | 单次 LLM 回复最大输出 token（`0` 表示不限制） | `1500` |
+| `MAX_PROMPT_LOG_CHARS` | 单次分析发给 LLM 的日志摘要最大字符数（硬上限） | `12000` |
+| `DAILY_TOKEN_BUDGET` | 每日 token 预算（UTC 自然日），耗尽后本轮改为本地降级报告；`0` 表示不限制 | `100000` |
+| `FREQUENCY_ALERT_THRESHOLD` | 已知常规日志模板单轮出现次数达到该值仍升级 LLM；`0` 关闭 | `200` |
 | `INSPECT_INTERVAL_SEC`| 定期巡检和系统日志分析的时间间隔（秒） | `3600` |
 | `SMTP_SERVER` / `PORT` | 告警邮件 SMTP 服务器地址和端口 | `smtp.example.com` / `465` |
 | `SMTP_USERNAME` / `PWD`| 告警邮件 SMTP 登录账号和密码 | `your_email@example.com` / `your_email_password` |

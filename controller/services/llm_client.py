@@ -379,6 +379,10 @@ class LLMClient:
         if mode == "native" and tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        # 输出长度硬上限：防止模型（尤其中文/推理模型）超长输出把额度打穿
+        max_tokens = settings.llm_max_tokens
+        if max_tokens and max_tokens > 0:
+            payload["max_tokens"] = max_tokens
 
         logger.info(f"Sending request to LLM (model: {self.model}, mode: {mode})")
         logger.debug(f"LLM Request Payload: {json.dumps(payload, ensure_ascii=False)}")

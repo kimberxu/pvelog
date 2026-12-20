@@ -7,6 +7,7 @@ import core.compat_uuid  # noqa: F401
 from typing import TypedDict, List, Dict, Any, Optional
 from services.llm_client import llm_client
 from config.prompts import SYSTEM_PROMPT, TOOL_CALL_SYSTEM_PROMPT
+from config.settings import settings
 from config.allowed_actions import ALLOWED_ACTIONS
 from core.tool_dispatcher import tool_dispatcher
 
@@ -24,7 +25,12 @@ class AnalyzerState(TypedDict):
 
 def initialize_analysis(state: AnalyzerState) -> AnalyzerState:
     logger.info(f"[Analyzer] Initializing analysis for node: {state['node_id']}")
-    system_message = {"role": "system", "content": SYSTEM_PROMPT.format(logs=state["logs"])}
+    logs = state["logs"] or ""
+    # 兜底硬上限：即使调用方绕过 log_digest，也不允许把超大日志原文塞进 prompt
+    max_chars = settings.max_prompt_log_chars
+    if max_chars and max_chars > 0 and len(logs) > max_chars:
+        logs = logs[:max_chars] + "\n...[TRUNCATED]"
+    system_message = {"role": "system", "content": SYSTEM_PROMPT.format(logs=logs)}
     state["messages"] = [system_message]
     state["iterations"] = 0
     state["tokens_used"] = 0
