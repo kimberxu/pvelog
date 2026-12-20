@@ -29,8 +29,13 @@ from config.prompts import (
     PROTOCOL_START,
 )
 from config.settings import settings
+from services import zen_free
 
 logger = logging.getLogger(__name__)
+
+
+class LLMUnavailable(RuntimeError):
+    """首选与回退通道均不可用，或回退通道因每日预算被禁用。"""
 
 VALID_ADAPTER_MODES = ("native", "json_tools", "plain")
 MAX_TOOL_RESULT_CHARS = 4000
@@ -360,17 +365,77 @@ class LLMClient:
             configured_mode = "native"
         self.adapter_mode: str = configured_mode
 
-    async def chat_completion(
+        # 首选：OpenCode Zen 免费通道（无 key，经 zenfetch 走 Bun 等价 TLS 指纹）
+        self.zen_models: List[str] = []
+        if settings.llm_zen_free_enabled:
+            self.zen_models = [
+                model.strip()
+                for model in (settings.llm_zen_free_models or "").split(",")
+                if model.strip()
+            ]
+        self.zen_binary = settings.zen_fetch_bin
+        self.zen_timeout = settings.zen_free_timeout
+        try:
+            concurrency = max(1, int(settings.llm_max_concurrency))
+        except (TypeError, ValueError):
+            concurrency = 2
+        self._zen_sem = asyncio.Semaphore(concurrency)
+
+    async def _chat_zen_free(
         self,
         messages: List[Dict[str, str]],
-        tools: Optional[List[Dict[str, Any]]] = None,
-        max_retries: int = 3,
+        tools: Optional[List[Dict[str, Any]]],
+        max_tokens: int,
+        session_seed: Optional[str],
     ) -> Dict[str, Any]:
+        """按顺序尝试 Zen 免费模型；始终使用原生工具协议（与回退通道模式无关）。"""
+        errors: List[str] = []
+        for model in list(self.zen_models):
+            try:
+                rewritten = rewrite_messages(messages, "native", tools, count_tool_rounds(messages))
+                async with self._zen_sem:
+                    result = await zen_free.zen_free_chat(
+                        model=model,
+                        messages=rewritten,
+                        tools=tools,
+                        max_tokens=max_tokens,
+                        session_seed=session_seed or "",
+                        binary=self.zen_binary,
+                        timeout=self.zen_timeout,
+                    )
+                logger.info(
+                    f"LLM request succeeded via zen-free (model: {model}, "
+                    f"prompt_chars: {len(json.dumps(rewritten, ensure_ascii=False))})"
+                )
+                return result
+            except zen_free.ZenFreeUnavailable as exc:
+                # 本机 zenfetch 缺失/启动失败或传输失败：换模型也无意义，直接回退
+                logger.warning(f"[LLMClient] zen-free transport unavailable: {exc}")
+                errors.append(f"{model}: {exc}")
+                break
+            except zen_free.ZenFreeError as exc:
+                logger.warning(f"[LLMClient] zen-free model {model} failed: {exc}")
+                errors.append(f"{model}: {exc}")
+                continue
+            except Exception as exc:  # noqa: BLE001 - 单模型异常不应中断回退链
+                logger.warning(f"[LLMClient] zen-free model {model} unexpected error: {exc}")
+                errors.append(f"{model}: {exc}")
+                continue
+        raise zen_free.ZenFreeError("; ".join(errors) or "zen-free 未配置可用模型")
+
+    async def _chat_fallback(
+        self,
+        messages: List[Dict[str, str]],
+        tools: Optional[List[Dict[str, Any]]],
+        max_tokens: int,
+        max_retries: int,
+        mode: str,
+    ) -> Dict[str, Any]:
+        """原有 HTTP 端点（newapi / CF）实现，保持不变的重试与适配逻辑。"""
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        mode = self.adapter_mode
         tool_rounds = count_tool_rounds(messages)
         payload = {
             "model": self.model,
@@ -380,7 +445,6 @@ class LLMClient:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         # 输出长度硬上限：防止模型（尤其中文/推理模型）超长输出把额度打穿
-        max_tokens = settings.llm_max_tokens
         if max_tokens and max_tokens > 0:
             payload["max_tokens"] = max_tokens
 
@@ -414,6 +478,35 @@ class LLMClient:
                     raise e
                 await asyncio.sleep(2 ** attempt)  # Exponential backoff
         return {}
+
+    async def chat_completion(
+        self,
+        messages: List[Dict[str, str]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_retries: int = 3,
+        fallback_allowed: bool = True,
+        session_seed: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """首选 Zen 免费模型（依次尝试），失败且允许回退时再走原有 HTTP 端点。"""
+        max_tokens = settings.llm_max_tokens
+        errors: List[str] = []
+        if self.zen_models:
+            try:
+                result = await self._chat_zen_free(messages, tools, max_tokens, session_seed)
+                result["_provider"] = "zen-free"
+                return result
+            except Exception as exc:  # noqa: BLE001 - 记录后决定回退
+                errors.append(f"zen-free: {exc}")
+                logger.warning(f"[LLMClient] zen-free channels failed: {exc}")
+        if not fallback_allowed:
+            raise LLMUnavailable(
+                "Zen 免费通道失败且回退通道因每日预算被禁用："
+                + ("; ".join(errors) if errors else "未配置 Zen 免费模型")
+            )
+        result = await self._chat_fallback(messages, tools, max_tokens, max_retries, self.adapter_mode)
+        if isinstance(result, dict):
+            result["_provider"] = "fallback"
+        return result
 
 
 llm_client = LLMClient()

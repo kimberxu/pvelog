@@ -44,6 +44,8 @@ class AnalysisRecord(Base):
     report = Column(String)
     tool_calls_count = Column(Integer)
     llm_tokens_used = Column(Integer)
+    # 实际使用的 LLM 通道（zen-free / fallback / 逗号组合 / local）；预算只看非 zen-free
+    llm_provider = Column(String(64), nullable=True)
     alert_sent = Column(Boolean, default=False)
     created_at = Column(DateTime, server_default=func.now())
 

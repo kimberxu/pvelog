@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 from db.database import AsyncSessionLocal
 from db.models import Node, LogBatch, LogEntry, AnalysisRecord, AuditLog
-from sqlalchemy import select, delete, text, func
+from sqlalchemy import select, delete, text, func, or_
 from config.settings import settings
 from core.analyzer import analyzer
 from core.alert_manager import alert_manager
@@ -43,12 +43,12 @@ def normalize_report(
     return text, level
 
 def build_budget_report(digest: DigestResult, used_tokens: int, budget: int) -> str:
-    """每日 token 预算耗尽时的本地降级报告（不调用 LLM）。"""
+    """回退通道预算不足且 Zen 免费通道未成功时的本地降级报告（不调用计费 LLM）。"""
     level = "ERROR" if (digest.min_priority is not None and digest.min_priority <= 2) else "WARNING"
     return (
         f"SEVERITY: {level}\n\n"
-        f"今日 LLM token 预算已用尽（已用 {used_tokens} / 预算 {budget}），本轮未调用 LLM，"
-        "已降级为本地日志摘要。\n"
+        f"今日回退通道 LLM token 预算已用尽（已用 {used_tokens} / 预算 {budget}），"
+        "且首选 Zen 免费通道未成功，本轮未调用回退 LLM，已降级为本地日志摘要。\n"
         "如需恢复智能分析，请等待次日额度重置或调高 DAILY_TOKEN_BUDGET。\n\n"
         f"{digest.text}"
     )
@@ -66,9 +66,11 @@ def _estimate_llm_tokens(digest_text: str) -> int:
 
 
 async def _get_today_llm_tokens(session) -> int:
+    """今日已消耗的计费通道 token；Zen 免费通道的成功记录不计入预算。"""
     result = await session.execute(
         select(func.coalesce(func.sum(AnalysisRecord.llm_tokens_used), 0)).where(
-            AnalysisRecord.created_at >= _today_start_utc()
+            AnalysisRecord.created_at >= _today_start_utc(),
+            or_(AnalysisRecord.llm_provider.is_(None), AnalysisRecord.llm_provider != "zen-free"),
         )
     )
     return int(result.scalar() or 0)
@@ -126,14 +128,40 @@ async def _inspect_node(node_id: str, agent_url: str):
             }
         else:
             final_state = None
+            used_tokens = 0
+            allow_fallback = True
             if settings.daily_token_budget and settings.daily_token_budget > 0:
                 used_tokens = await _get_today_llm_tokens(session)
                 remaining = settings.daily_token_budget - used_tokens
                 estimate = _estimate_llm_tokens(digest.text)
                 if remaining < estimate:
+                    allow_fallback = False
                     logger.warning(
-                        f"[Scheduler] Daily token budget guard blocked LLM for Node {node_id}: "
-                        f"used={used_tokens}, budget={settings.daily_token_budget}, estimated={estimate}"
+                        f"[Scheduler] Daily fallback token budget low for Node {node_id}: "
+                        f"used={used_tokens}, budget={settings.daily_token_budget}, estimated={estimate}; "
+                        "fallback disabled, Zen free still allowed"
+                    )
+            state = {
+                "logs": digest.text,
+                "node_id": node_id,
+                "agent_url": agent_url,
+                "iterations": 0,
+                "messages": [],
+                "final_report": "",
+                "severity": "",
+                "providers": [],
+                "provider_tokens": {},
+                "session_seed": str(uuid.uuid4()),
+                "allow_fallback": allow_fallback,
+            }
+            try:
+                final_state = await analyzer.ainvoke(state)
+            except Exception as e:
+                if not allow_fallback:
+                    # 首选 Zen 免费通道失败，回退又被预算禁用：本地降级并标记已分析，避免死循环重试
+                    logger.warning(
+                        f"[Scheduler] Zen free unavailable and fallback blocked by budget for Node {node_id}, "
+                        f"degrading locally: {e}"
                     )
                     final_state = {
                         "iterations": 0,
@@ -146,20 +174,10 @@ async def _inspect_node(node_id: str, agent_url: str):
                             if digest.min_priority is not None and digest.min_priority <= 2
                             else "WARNING"
                         ),
+                        "providers": ["local"],
+                        "provider_tokens": {},
                     }
-            if final_state is None:
-                state = {
-                    "logs": digest.text,
-                    "node_id": node_id,
-                    "agent_url": agent_url,
-                    "iterations": 0,
-                    "messages": [],
-                    "final_report": "",
-                    "severity": ""
-                }
-                try:
-                    final_state = await analyzer.ainvoke(state)
-                except Exception as e:
+                else:
                     # 单节点 LLM 失败只跳过该节点；日志批次保持未分析，下一轮重试。
                     logger.error(
                         f"[Scheduler] LLM analysis failed for Node {node_id}, "
@@ -173,6 +191,8 @@ async def _inspect_node(node_id: str, agent_url: str):
         )
 
         analysis_id = str(uuid.uuid4())
+        providers = final_state.get("providers") or []
+        llm_provider = ",".join(sorted(str(p) for p in providers)) if providers else "local"
         record = AnalysisRecord(
             id=analysis_id,
             node_id=node_id,
@@ -180,6 +200,7 @@ async def _inspect_node(node_id: str, agent_url: str):
             report=report,
             tool_calls_count=final_state.get("iterations", 0),
             llm_tokens_used=final_state.get("tokens_used", 0),
+            llm_provider=llm_provider,
             alert_sent=False
         )
 

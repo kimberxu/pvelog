@@ -9,7 +9,18 @@ class Settings(BaseSettings):
     llm_model: str = "deepseek-v3.2"
     llm_timeout: float = 120.0
     # native: 原生 tool_calls；json_tools: JSON 伪工具协议；plain: 纯文本静态分析
+    # LLM_ADAPTER_MODE 仍作用于回退通道；Zen 免费通道固定使用 OpenAI 原生 tools 协议
     llm_adapter_mode: str = "json_tools"
+    # 首选 OpenCode Zen 免费通道（参考 Magpie：免登录 public 凭证直连；失败自动回退到上面的 LLM_* 配置）
+    llm_zen_free_enabled: bool = True
+    # 逗号分隔的 Zen 免费模型，按顺序尝试；空字符串等于关闭该通道
+    llm_zen_free_models: str = "deepseek-v4.1-flash-free,hy4-flash-free"
+    # zenfetch 二进制（随镜像打包，Bun 等价 TLS 指纹传输）
+    zen_fetch_bin: str = "/usr/local/bin/zenfetch"
+    # Zen 免费通道单次请求超时（秒）
+    zen_free_timeout: float = 90.0
+    # 同时进行的 Zen 免费请求上限，避免触发免费层并发限制
+    llm_max_concurrency: int = 2
     # 单次 LLM 回复最大输出 token（0 表示不传 max_tokens，由上游默认）
     llm_max_tokens: int = 1500
     # 单次分析发给 LLM 的日志摘要最大字符数（硬上限，超出截断）

@@ -1,5 +1,6 @@
 import json
 import logging
+import uuid
 from langgraph.graph import StateGraph, END
 # langgraph 首次 ainvoke 会用 uuid-utils 的 Rust 扩展生成 run_id，
 # 在不支持 x86-64-v2 的老 CPU 上会 SIGILL。导入即打补丁，详见模块注释。
@@ -22,6 +23,10 @@ class AnalyzerState(TypedDict):
     final_report: Optional[str]
     severity: Optional[str]
     tokens_used: int
+    providers: List[str]
+    provider_tokens: Dict[str, int]
+    session_seed: str
+    allow_fallback: bool
 
 def initialize_analysis(state: AnalyzerState) -> AnalyzerState:
     logger.info(f"[Analyzer] Initializing analysis for node: {state['node_id']}")
@@ -34,6 +39,11 @@ def initialize_analysis(state: AnalyzerState) -> AnalyzerState:
     state["messages"] = [system_message]
     state["iterations"] = 0
     state["tokens_used"] = 0
+    state.setdefault("providers", [])
+    state.setdefault("provider_tokens", {})
+    if not state.get("session_seed"):
+        state["session_seed"] = str(uuid.uuid4())
+    state.setdefault("allow_fallback", True)
     return state
 
 async def analyze_logs(state: AnalyzerState) -> AnalyzerState:
@@ -84,11 +94,25 @@ async def analyze_logs(state: AnalyzerState) -> AnalyzerState:
     ]
     
     logger.info(f"[Analyzer] Calling LLM to analyze logs (node: {state['node_id']}, iteration: {state['iterations'] + 1})")
-    response = await llm_client.chat_completion(state["messages"], tools=tools)
+    response = await llm_client.chat_completion(
+        state["messages"],
+        tools=tools,
+        fallback_allowed=state.get("allow_fallback", True),
+        session_seed=state.get("session_seed"),
+    )
     
     if response:
-        usage = response.get("usage", {})
-        state["tokens_used"] = state.get("tokens_used", 0) + usage.get("total_tokens", 0)
+        usage = response.get("usage", {}) or {}
+        tokens = int(usage.get("total_tokens", 0) or 0)
+        state["tokens_used"] = state.get("tokens_used", 0) + tokens
+        provider = response.get("_provider") or "fallback"
+        providers = list(state.get("providers") or [])
+        if provider not in providers:
+            providers.append(provider)
+        state["providers"] = providers
+        provider_tokens = dict(state.get("provider_tokens") or {})
+        provider_tokens[provider] = provider_tokens.get(provider, 0) + tokens
+        state["provider_tokens"] = provider_tokens
         
     if response and "choices" in response and len(response["choices"]) > 0:
         message = response["choices"][0]["message"]

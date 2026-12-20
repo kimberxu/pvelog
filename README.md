@@ -52,14 +52,19 @@ PVE AIOps 是一个基于大语言模型 (LLM) 和 LangGraph 的 Proxmox VE (PVE
 | :--- | :--- | :--- |
 | `DB_URL` | 数据库连接字符串 | `sqlite+aiosqlite:///./pve_aiops.db` |
 | `PSK_SECRET` | 节点通信的预共享安全密钥 (建议务必修改) | `YOUR_SECURE_PSK_HERE` |
-| `LLM_BASE_URL` | 大语言模型 (LLM) 接口地址，必须带 `/v1` | `https://api.openai.com/v1` |
-| `LLM_API_KEY` | 大语言模型 API 密钥，只放 `.env` | `YOUR_API_KEY_HERE` |
-| `LLM_MODEL` | 使用的大语言模型名称 | `deepseek-v3.2` |
-| `LLM_TIMEOUT` | 单次 LLM 请求超时（秒） | `120` |
-| `LLM_ADAPTER_MODE` | 工具协议模式：`json_tools` / `native` / `plain` | `json_tools` |
+| `LLM_BASE_URL` | 回退通道 LLM 接口地址（首选 Zen 免费失败后使用），必须带 `/v1` | `https://api.openai.com/v1` |
+| `LLM_API_KEY` | 回退通道 API 密钥，只放 `.env` | `YOUR_API_KEY_HERE` |
+| `LLM_MODEL` | 回退通道使用的模型名称 | `deepseek-v3.2` |
+| `LLM_TIMEOUT` | 回退通道单次请求超时（秒） | `120` |
+| `LLM_ZEN_FREE_ENABLED` | 是否启用首选 OpenCode Zen 免费通道（免登录 public 凭证） | `true` |
+| `LLM_ZEN_FREE_MODELS` | Zen 免费模型列表（逗号分隔，按顺序尝试） | `deepseek-v4.1-flash-free,hy4-flash-free` |
+| `ZEN_FETCH_BIN` | zenfetch 二进制路径（镜像内已打包，Bun 等价 TLS 传输） | `/usr/local/bin/zenfetch` |
+| `ZEN_FREE_TIMEOUT` | Zen 免费通道单次请求超时（秒） | `90` |
+| `LLM_MAX_CONCURRENCY` | Zen 免费通道并发上限 | `2` |
+| `LLM_ADAPTER_MODE` | 回退通道工具协议模式：`json_tools` / `native` / `plain`（Zen 通道固定 native） | `json_tools` |
 | `LLM_MAX_TOKENS` | 单次 LLM 回复最大输出 token（`0` 表示不限制） | `1500` |
 | `MAX_PROMPT_LOG_CHARS` | 单次分析发给 LLM 的日志摘要最大字符数（硬上限） | `12000` |
-| `DAILY_TOKEN_BUDGET` | 每日 token 预算（UTC 自然日），耗尽后本轮改为本地降级报告；`0` 表示不限制 | `280000`（约 14k 神经元） |
+| `DAILY_TOKEN_BUDGET` | 回退通道每日 token 预算（UTC 自然日；`zen-free` 成功记录不计入），耗尽后禁用回退，Zen 免费通道仍可用；`0` 表示不限制 | `280000`（约 14k 神经元） |
 | `FREQUENCY_ALERT_THRESHOLD` | 已知常规日志模板单轮出现次数达到该值仍升级 LLM；`0` 关闭 | `200` |
 | `INSPECT_INTERVAL_SEC`| 定期巡检和系统日志分析的时间间隔（秒） | `3600` |
 | `SMTP_SERVER` / `PORT` | 告警邮件 SMTP 服务器地址和端口 | `smtp.example.com` / `465` |
@@ -80,7 +85,16 @@ PVE AIOps 是一个基于大语言模型 (LLM) 和 LangGraph 的 Proxmox VE (PVE
 
 切换模式只需改 `.env`，无需改代码。配置与实测细节见 [c2api 接入方案](docs/llm-adapter-plan.md) 与 [实施计划](docs/llm-adapter-impl-plan.md)。
 
-> ⚠️ **数据外发提示**：日志正文会完整发送给第三方 LLM 服务，其中可能包含内网 IP、主机名、用户名。`core/log_sanitizer.py` 只过滤提示词注入串并截断长度，**不做隐私脱敏**；如有合规要求，请在接入前自行增加脱敏或改用内网端点。
+### 首选 OpenCode Zen 免费通道
+
+启用 `LLM_ZEN_FREE_ENABLED=true` 时，每次分析先按 `LLM_ZEN_FREE_MODELS` 顺序调用 OpenCode Zen 免费模型（匿名 `public` 凭证，无需账号/key），全部失败或被限流才回退到 `LLM_*` 配置（newapi / CF 等）。实现方式参考 [yetone/magpie](https://github.com/yetone/magpie)（MIT）的 opencode-zen 通道：
+
+- 请求层由 `services/zen_free.py` 整形：OpenCode 2.4.4 的请求头/会话、`<env>` 环境块、12 个核心工具（业务工具改名为 `fn_<hash>` 并在响应中映射回来）、gzip 请求体、流式响应收集。
+- 传输层由镜像内的静态二进制 `/usr/local/bin/zenfetch`（源码 `controller/tools/zenfetch`，uTLS 复刻 Bun ClientHello + HTTP/1.1 头顺序）完成，确保老 CPU（无 SSE4.2/AVX）也能运行。
+- Zen 通道固定使用原生工具协议（不受 `LLM_ADAPTER_MODE` 影响）；`DAILY_TOKEN_BUDGET` 只统计回退通道消耗，免费通道不占额度。
+- 免费模型由第三方限时提供，可能随时轮换、限流或下架；失败会自动回退，无需改动代码即可通过改 `LLM_ZEN_FREE_MODELS` 换模型。
+
+> ⚠️ **数据外发提示**：日志正文会完整发送给第三方 LLM 服务，其中可能包含内网 IP、主机名、用户名。`core/log_sanitizer.py` 只过滤提示词注入串并截断长度，**不做隐私脱敏**；如有合规要求，请在接入前自行增加脱敏或改用内网端点。Zen 免费模型的数据保留/训练条款因模型而异（`deepseek-v4.1-flash-free`、`hy4-flash-free` 为 zero-retention 提供方），选模型前请留意。
 
 ### 节点端 (Agent) 配置 (`agent.yaml`)
 

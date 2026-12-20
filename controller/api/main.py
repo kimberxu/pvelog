@@ -55,6 +55,7 @@ SCHEMA_MIGRATIONS = {
         # SQLite 限制：ADD COLUMN 不允许非恒定默认值（DEFAULT CURRENT_TIMESTAMP 会报错），
         # 先加可空列，再回填旧数据；新行由 ORM server_default 填充
         ("created_at", None),
+        ("llm_provider", "ALTER TABLE analysis_records ADD COLUMN llm_provider VARCHAR(64)"),
     ],
 }
 

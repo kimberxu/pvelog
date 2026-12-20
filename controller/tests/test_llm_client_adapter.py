@@ -80,6 +80,8 @@ def run_chat(messages, mode, response, tools=TOOLS):
 
     client = LLMClient()
     client.adapter_mode = mode
+    # 该文件只单测原有 HTTP 回退通道；Zen 免费通道由 test_zen_free.py 单独覆盖
+    client.zen_models = []
     with patch.object(httpx, "AsyncClient", PatchedClient):
         result = asyncio.run(client.chat_completion(messages, tools=tools))
     return result, seen["payload"]
@@ -193,7 +195,8 @@ def test_native_mode_sends_tools_and_passes_response_through():
     assert payload["tools"] == TOOLS
     assert payload["tool_choice"] == "auto"
     assert NATIVE_TOOLS_PROMPT.strip() in payload["messages"][0]["content"]
-    assert result == native_upstream
+    assert result.get("_provider") == "fallback"
+    assert {k: v for k, v in result.items() if k != "_provider"} == native_upstream
 
 
 def test_plain_mode_returns_clean_report_only():
@@ -554,16 +557,41 @@ def test_inspect_node_empty_report_is_degraded_and_persisted(monkeypatch):
     assert batch.analyzed is True
 
 
-def test_inspect_node_budget_guard_blocks_llm(monkeypatch):
+def test_inspect_node_budget_guard_blocks_fallback_but_keeps_zen(monkeypatch):
     from config.settings import settings
     session, batch = _run_inspect_node(
         monkeypatch,
         today_tokens=settings.daily_token_budget,
+        final_state={
+            "iterations": 1,
+            "tokens_used": 120,
+            "final_report": "SEVERITY: INFO\nNo anomalies detected.",
+            "severity": "INFO",
+            "providers": ["zen-free"],
+            "provider_tokens": {"zen-free": 120},
+        },
     )
-    assert session.ainvoke_calls == 0
+    assert session.ainvoke_calls == 1
+    assert session.last_state["allow_fallback"] is False
+    record = session.added[0]
+    assert record.llm_tokens_used == 120
+    assert record.llm_provider == "zen-free"
+    assert record.report.startswith("SEVERITY: INFO")
+    assert session.committed is True and batch.analyzed is True
+
+
+def test_inspect_node_budget_exhausted_zen_failure_degrades_locally(monkeypatch):
+    from config.settings import settings
+    session, batch = _run_inspect_node(
+        monkeypatch,
+        raise_error=True,
+        today_tokens=settings.daily_token_budget,
+    )
+    assert session.ainvoke_calls == 1
     assert len(session.added) == 1
     record = session.added[0]
     assert record.llm_tokens_used == 0
+    assert record.llm_provider == "local"
     assert record.report.startswith("SEVERITY: WARNING")
     assert "预算已用尽" in record.report
     assert session.committed is True and batch.analyzed is True
